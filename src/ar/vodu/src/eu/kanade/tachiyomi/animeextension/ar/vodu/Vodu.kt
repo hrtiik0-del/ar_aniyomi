@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import extensions.utils.Source
+import extensions.utils.get
 import kotlinx.coroutines.CancellationException
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -24,19 +25,21 @@ class Vodu : Source() {
     override val supportsLatest = true
 
     private val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    override val headers: Headers
-        get() = Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/", "Accept-Language", "ar,en-US;q=0.9")
+
+    private fun requestHeaders(referer: String = "$baseUrl/"): Headers = Headers.headersOf(
+        "User-Agent", ua,
+        "Referer", referer,
+        "Accept-Language", "ar,en-US;q=0.9",
+    )
 
     private fun abs(url: String?): String? {
         if (url.isNullOrBlank()) return null
-        val clean = url.replace("&amp;", "&").trim()
-        return baseUrl.toHttpUrl().resolve(clean)?.toString()
+        return baseUrl.toHttpUrl().resolve(url.replace("&amp;", "&").trim())?.toString()
     }
 
-    private suspend fun doc(url: String, referer: String = baseUrl): Document? = try {
-        val requestHeaders = headers.newBuilder().set("Referer", referer).build()
-        val response = client.get(url.toHttpUrl(), requestHeaders, ensureSuccess = false)
-        if (!response.isSuccessful) null else Jsoup.parse(response.body.string(), response.request.url.toString())
+    private suspend fun doc(url: String, referer: String = "$baseUrl/"): Document? = try {
+        val response = client.get(url.toHttpUrl(), requestHeaders(referer))
+        Jsoup.parse(response.body.string(), response.request.url.toString())
     } catch (e: CancellationException) {
         throw e
     } catch (_: Throwable) {
@@ -46,14 +49,15 @@ class Vodu : Source() {
     private fun Element.toAnime(): SAnime? {
         val link = abs(attr("href")) ?: return null
         if (!link.contains("/item/")) return null
+        val image = selectFirst("img")
         val title = selectFirst("p.truncate")?.text()?.trim()
-            ?: selectFirst("img")?.attr("alt")?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
             ?: return null
-        if (title.isBlank()) return null
         return SAnime.create().apply {
             url = link
             this.title = title
-            thumbnail_url = abs(selectFirst("img")?.let { it.attr("src").ifBlank { it.attr("data-src") } })
+            thumbnail_url = abs(image?.let { it.attr("src").ifBlank { it.attr("data-src") } })
         }
     }
 
@@ -96,14 +100,14 @@ class Vodu : Source() {
         val d = doc(anime.url) ?: return emptyList()
         val panels = d.select("div[id^=seasonPanel_]")
         if (panels.isNotEmpty()) {
-            return panels.flatMapIndexed { seasonIndex, panel ->
+            return panels.flatMap { panel ->
                 panel.select("a[href*='/play/episode/']").mapIndexedNotNull { epIndex, a ->
                     val href = abs(a.attr("href")) ?: return@mapIndexedNotNull null
-                    val label = a.selectFirst("p.font-semibold")?.text()?.trim() ?: "Episode ${epIndex + 1}"
+                    val label = a.selectFirst("p.font-semibold")?.text()?.trim()
+                        ?: "Episode ${epIndex + 1}"
                     SEpisode.create().apply {
                         url = href
                         name = label
-                        season = seasonIndex + 1
                         episode_number = (epIndex + 1).toFloat()
                         preview_url = anime.thumbnail_url
                     }
@@ -126,30 +130,30 @@ class Vodu : Source() {
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val d = doc(hoster.hosterUrl, hoster.hosterUrl) ?: return emptyList()
         val html = d.html()
-        val qualities = Regex("""const\\s+qualitiesRaw\\s*=\\s*(\\{.*?\\});""", RegexOption.DOT_MATCHES_ALL)
+        val qualities = Regex("""const\s+qualitiesRaw\s*=\s*(\{.*?\});""", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.get(1)
         val out = mutableListOf<Video>()
         if (!qualities.isNullOrBlank()) {
-            val pattern = Regex(""""([^"]+)"\\s*:\\s*\\{\\s*"url"\\s*:\\s*"([^"]+)"""")
+            val pattern = Regex(""""([^"]+)"\s*:\s*\{\s*"url"\s*:\s*"([^"]+)"""")
             pattern.findAll(qualities).forEach { m ->
                 val label = m.groupValues[1]
-                val raw = m.groupValues[2].replace("\\\\/", "/")
+                val raw = m.groupValues[2].replace("\\/", "/")
                 out += Video(
                     videoUrl = abs(raw) ?: raw,
                     videoTitle = "Vodu $label",
                     resolution = label.filter { it.isDigit() }.toIntOrNull(),
-                    headers = Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/"),
+                    headers = requestHeaders(hoster.hosterUrl),
                 )
             }
         }
         if (out.isEmpty()) {
-            val fallback = Regex("""const\\s+fallbackUrl\\s*=\\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
+            val fallback = Regex("""const\s+fallbackUrl\s*=\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
             fallback?.let {
-                val raw = it.replace("\\\\/", "/")
+                val raw = it.replace("\\/", "/")
                 out += Video(
                     videoUrl = abs(raw) ?: raw,
                     videoTitle = "Vodu",
-                    headers = Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/"),
+                    headers = requestHeaders(hoster.hosterUrl),
                 )
             }
         }
