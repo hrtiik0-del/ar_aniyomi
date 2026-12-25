@@ -38,13 +38,17 @@ jobs:
         with:
           packages: ''
 
+      - name: Format sources
+        run: |
+          chmod +x gradlew
+          ./gradlew -p src spotlessApply
+
       - name: Build extensions
         env:
           ALIAS: ar_aniyomi
           KEY_STORE_PASSWORD: ar_aniyomi2026
           KEY_PASSWORD: ar_aniyomi2026
         run: |
-          chmod +x gradlew
           ./gradlew -p src assembleRelease --stacktrace
 
       - name: Upload APKs
