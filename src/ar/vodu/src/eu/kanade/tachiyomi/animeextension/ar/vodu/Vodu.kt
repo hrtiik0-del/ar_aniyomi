@@ -24,7 +24,8 @@ class Vodu : Source() {
     override val supportsLatest = true
 
     private val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    private val headers get() = Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/", "Accept-Language", "ar,en-US;q=0.9")
+    override val headers: Headers
+        get() = Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/", "Accept-Language", "ar,en-US;q=0.9")
 
     private fun abs(url: String?): String? {
         if (url.isNullOrBlank()) return null
@@ -33,8 +34,8 @@ class Vodu : Source() {
     }
 
     private suspend fun doc(url: String, referer: String = baseUrl): Document? = try {
-        val h = headers.newBuilder().set("Referer", referer).build()
-        val response = client.get(url.toHttpUrl(), h, ensureSuccess = false)
+        val requestHeaders = headers.newBuilder().set("Referer", referer).build()
+        val response = client.get(url.toHttpUrl(), requestHeaders, ensureSuccess = false)
         if (!response.isSuccessful) null else Jsoup.parse(response.body.string(), response.request.url.toString())
     } catch (e: CancellationException) {
         throw e
@@ -125,24 +126,31 @@ class Vodu : Source() {
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val d = doc(hoster.hosterUrl, hoster.hosterUrl) ?: return emptyList()
         val html = d.html()
-        val qualities = Regex("""const\s+qualitiesRaw\s*=\s*(\{.*?\});""", RegexOption.DOT_MATCHES_ALL)
+        val qualities = Regex("""const\\s+qualitiesRaw\\s*=\\s*(\\{.*?\\});""", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.get(1)
         val out = mutableListOf<Video>()
         if (!qualities.isNullOrBlank()) {
-            val pattern = Regex(""""([^"]+)"\s*:\s*\{\s*"url"\s*:\s*"([^"]+)"""")
+            val pattern = Regex(""""([^"]+)"\\s*:\\s*\\{\\s*"url"\\s*:\\s*"([^"]+)"""")
             pattern.findAll(qualities).forEach { m ->
                 val label = m.groupValues[1]
-                val raw = m.groupValues[2].replace("\\/", "/")
-                out += Video(abs(raw) ?: raw, "Vodu $label", label.filter { it.isDigit() }.toIntOrNull(),
-                    Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/"))
+                val raw = m.groupValues[2].replace("\\\\/", "/")
+                out += Video(
+                    videoUrl = abs(raw) ?: raw,
+                    videoTitle = "Vodu $label",
+                    resolution = label.filter { it.isDigit() }.toIntOrNull(),
+                    headers = Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/"),
+                )
             }
         }
         if (out.isEmpty()) {
-            val fallback = Regex("""const\s+fallbackUrl\s*=\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
+            val fallback = Regex("""const\\s+fallbackUrl\\s*=\\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
             fallback?.let {
-                val raw = it.replace("\\/", "/")
-                out += Video(abs(raw) ?: raw, "Vodu", null,
-                    Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/"))
+                val raw = it.replace("\\\\/", "/")
+                out += Video(
+                    videoUrl = abs(raw) ?: raw,
+                    videoTitle = "Vodu",
+                    headers = Headers.headersOf("User-Agent", ua, "Referer", "$baseUrl/"),
+                )
             }
         }
         return out.distinctBy { it.videoUrl }
