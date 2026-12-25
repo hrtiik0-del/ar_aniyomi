@@ -11,7 +11,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.net.URLEncoder
 
 class WitAnime : Source() {
 
@@ -32,8 +31,9 @@ class WitAnime : Source() {
         return SAnime.create().apply {
             url = href
             this.title = title
-            thumbnail_url = selectFirst("img")?.let {
-                it.absUrl("src").ifBlank { it.absUrl("data-src") }.ifBlank { it.absUrl("data-lazy-src") }
+            val image: Element? = select("img").firstOrNull()
+            thumbnail_url = image?.let { img ->
+                img.absUrl("src").ifBlank { img.absUrl("data-src") }.ifBlank { img.absUrl("data-lazy-src") }
             }
         }
     }
