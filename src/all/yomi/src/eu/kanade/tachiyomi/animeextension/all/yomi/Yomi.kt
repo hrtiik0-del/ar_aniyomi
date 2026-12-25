@@ -23,7 +23,7 @@ class Yomi : Source() {
     override val name = "Yomi"
     override val lang = "all"
     override val baseUrl = "https://yomi.to"
-    override val supportsLatest = true
+    override val supportsLatest = false
     private val apiUrl = "https://yomi-api.vercel.app/api"
 
     private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
