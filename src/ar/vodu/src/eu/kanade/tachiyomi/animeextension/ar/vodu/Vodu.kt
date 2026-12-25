@@ -56,14 +56,10 @@ class Vodu : Source() {
             ?: image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
             ?: return null
 
-        val chip = selectFirst("span.ui-chip")?.text()?.lowercase().orEmpty()
-        val isSeries = chip.contains("series") || chip.contains("مسلسل")
-
         return SAnime.create().apply {
             url = href
             this.title = title
             thumbnail_url = absolute(image?.let { it.attr("src").ifBlank { it.attr("data-src") } })
-            status = if (isSeries) SAnime.UNKNOWN else SAnime.COMPLETED
         }
     }
 
@@ -76,8 +72,8 @@ class Vodu : Source() {
         if (page > 1) return AnimesPage(emptyList(), false)
         val doc = document(baseUrl) ?: return AnimesPage(emptyList(), false)
         val items = mutableListOf<SAnime>()
-
         val sections = doc.select("div:has(h2.tv-row-title)")
+
         if (sections.isNotEmpty()) {
             sections.forEach { section ->
                 items += section.select("a[href*='/item/']").mapNotNull { it.toAnime() }
@@ -90,13 +86,14 @@ class Vodu : Source() {
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val moviesUrl = "$baseUrl/movies?p=$page"
-        val seriesUrl = "$baseUrl/series?p=$page"
-        val movies = document(moviesUrl)?.let { parseItems(it) }.orEmpty()
-        val series = document(seriesUrl)?.let { parseItems(it) }.orEmpty()
+        val moviesDoc = document("$baseUrl/movies?p=$page")
+        val seriesDoc = document("$baseUrl/series?p=$page")
+        val movies = moviesDoc?.let { parseItems(it) }.orEmpty()
+        val series = seriesDoc?.let { parseItems(it) }.orEmpty()
         val items = (movies + series).distinctBy { it.url }
 
-        val hasNext = movies.isNotEmpty() || series.isNotEmpty()
+        val hasNext = moviesDoc?.selectFirst("a[rel=next], a:contains(›)") != null ||
+            seriesDoc?.selectFirst("a[rel=next], a:contains(›)") != null
         return AnimesPage(items, hasNext)
     }
 
@@ -117,13 +114,12 @@ class Vodu : Source() {
         }
 
         val hasNext = doc.selectFirst("a[rel=next], a:contains(›)") != null ||
-            doc.select("ul.flex a[href*='p=\${page + 1}']").isNotEmpty()
+            doc.select("ul.flex a[href*='p=${page + 1}']").isNotEmpty()
         return AnimesPage(items, hasNext)
     }
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
         val doc = document(anime.url) ?: throw Exception("Vodu: تعذر فتح صفحة العمل")
-
         return anime.apply {
             title = doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() } ?: title
             thumbnail_url = absolute(
@@ -132,7 +128,6 @@ class Vodu : Source() {
             description = doc.selectFirst("p.max-w-2xl")?.text()?.trim()
             genre = doc.selectFirst("p:contains(Genres:)")?.text()
                 ?.removePrefix("Genres:")?.trim()
-            status = SAnime.UNKNOWN
         }
     }
 
@@ -146,11 +141,11 @@ class Vodu : Source() {
                     val episodeUrl = absolute(element.attr("href")) ?: return@mapIndexedNotNull null
                     val episodeName = element.selectFirst("p.font-semibold")?.text()?.trim()
                         ?.takeIf { it.isNotBlank() }
-                        ?: "الحلقة \${episodeIndex + 1}"
+                        ?: "الحلقة ${episodeIndex + 1}"
 
                     SEpisode.create().apply {
                         url = episodeUrl
-                        name = "الموسم \${seasonIndex + 1} - $episodeName"
+                        name = "الموسم ${seasonIndex + 1} - $episodeName"
                         episode_number = (episodeIndex + 1).toFloat()
                         preview_url = anime.thumbnail_url
                     }
@@ -177,20 +172,20 @@ class Vodu : Source() {
         val output = mutableListOf<Video>()
 
         val qualities = Regex(
-            """const\\s+qualitiesRaw\\s*=\\s*(\\{.*?\\});""",
+            """const\s+qualitiesRaw\s*=\s*(\{.*?\});""",
             RegexOption.DOT_MATCHES_ALL,
         ).find(html)?.groupValues?.get(1)
 
         if (!qualities.isNullOrBlank()) {
             val itemPattern = Regex(
-                """"([^"]+)"\\s*:\\s*\\{\\s*"url"\\s*:\\s*"([^"]+)"""",
+                """"([^"]+)"\s*:\s*\{\s*"url"\s*:\s*"([^"]+)"""",
                 RegexOption.DOT_MATCHES_ALL,
             )
             itemPattern.findAll(qualities).forEach { match ->
                 val label = match.groupValues[1]
                 val rawUrl = match.groupValues[2]
-                    .replace("\\\\/", "/")
-                    .replace("\\\\u0026", "&")
+                    .replace("\\/", "/")
+                    .replace("\\u0026", "&")
                 val videoUrl = absolute(rawUrl) ?: rawUrl
                 if (videoUrl.startsWith("http")) {
                     output += Video(
@@ -205,11 +200,11 @@ class Vodu : Source() {
 
         if (output.isEmpty()) {
             val fallback = Regex(
-                """const\\s+fallbackUrl\\s*=\\s*"([^"]+)"""",
+                """const\s+fallbackUrl\s*=\s*"([^"]+)"""",
             ).find(html)?.groupValues?.get(1)
 
             fallback?.let { value ->
-                val rawUrl = value.replace("\\\\/", "/").replace("\\\\u0026", "&")
+                val rawUrl = value.replace("\\/", "/").replace("\\u0026", "&")
                 val videoUrl = absolute(rawUrl) ?: rawUrl
                 if (videoUrl.startsWith("http")) {
                     output += Video(
