@@ -26,16 +26,14 @@ class Yomi : Source() {
     override val supportsLatest = true
     private val apiUrl = "https://yomi-api.vercel.app/api"
 
-    private fun JsonObject.str(key: String): String? =
-        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+    private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
     private fun JsonObject.int(key: String): Int? = str(key)?.toDoubleOrNull()?.toInt()
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
     private fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
     private fun JsonArray.objects(): List<JsonObject> = mapNotNull { it as? JsonObject }
 
-    private fun JsonObject.title(): String =
-        obj("title")?.let { it.str("english") ?: it.str("romaji") ?: it.str("native") }
-            ?: str("title") ?: "Unknown"
+    private fun JsonObject.title(): String = obj("title")?.let { it.str("english") ?: it.str("romaji") ?: it.str("native") }
+        ?: str("title") ?: "Unknown"
 
     private suspend fun api(path: String): JsonObject? = try {
         client.get("$apiUrl/$path".toHttpUrl(), headers).parseAs<JsonObject>()
