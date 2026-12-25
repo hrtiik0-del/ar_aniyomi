@@ -43,9 +43,8 @@ class WitAnime : Source() {
         return Jsoup.parse(response.body.string(), response.request.url.toString())
     }
 
-    private fun Document.cards(): List<SAnime> =
-        select("div[data-preview-card]").mapNotNull { it.toAnime() }
-            .distinctBy { it.url }
+    private fun Document.cards(): List<SAnime> = select("div[data-preview-card]").mapNotNull { it.toAnime() }
+        .distinctBy { it.url }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val path = if (page <= 1) "/browse" else "/browse/page/$page"
@@ -118,11 +117,13 @@ class WitAnime : Source() {
         if (episodes.isNotEmpty()) return episodes
         val movie = doc.selectFirst("a[href*=/watch/movie/]")
         if (movie != null) {
-            return listOf(SEpisode.create().apply {
-                url = movie.absUrl("href")
-                name = "الفيلم"
-                episode_number = 1f
-            })
+            return listOf(
+                SEpisode.create().apply {
+                    url = movie.absUrl("href")
+                    name = "الفيلم"
+                    episode_number = 1f
+                },
+            )
         }
         return emptyList()
     }
