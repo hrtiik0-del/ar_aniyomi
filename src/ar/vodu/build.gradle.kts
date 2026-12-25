@@ -6,6 +6,10 @@ plugins {
 
 extension {
     name = "Vodu"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.SAFE
+}
+
+dependencies {
+    compileOnly("org.jsoup:jsoup:1.18.3")
 }
