@@ -174,10 +174,10 @@ class Vodu : Source() {
 
     private fun parseSubtitleTracks(html: String): List<Track> {
         val raw = Regex(
-            """buildSubtitleTracks\\((\\[\\{.*?\\}\\])\\s*\\)""",
+            """buildSubtitleTracks\((\[\{.*?\}\])\s*\)""",
             RegexOption.DOT_MATCHES_ALL,
         ).find(html)?.groupValues?.get(1) ?: Regex(
-            """const\\s+subtitlesRaw\\s*=\\s*(\\[\\{.*?\\}\\]);""",
+            """const\s+subtitlesRaw\s*=\s*(\[\{.*?\}\]);""",
             RegexOption.DOT_MATCHES_ALL,
         ).find(html)?.groupValues?.get(1) ?: return emptyList()
 
@@ -188,7 +188,7 @@ class Vodu : Source() {
         return subtitles.mapNotNull { item ->
             val subtitle = item as? JsonObject ?: return@mapNotNull null
             val path = (subtitle["path"] as? JsonPrimitive)?.contentOrNull
-                ?.replace("\\\\/", "/")
+                ?.replace("\\/", "/")
                 ?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
             val url = absolute(path) ?: return@mapNotNull null
