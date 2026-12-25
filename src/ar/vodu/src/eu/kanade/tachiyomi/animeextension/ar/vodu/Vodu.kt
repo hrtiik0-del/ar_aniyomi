@@ -66,7 +66,7 @@ class Vodu : Source() {
     private fun parseItems(document: Document): List<SAnime> =
         document.select("a[href*='/item/']")
             .mapNotNull { it.toAnime() }
-            .distinctBy { it.url }
+            .distinctBy { it.url.orEmpty() }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
@@ -82,7 +82,7 @@ class Vodu : Source() {
             items += parseItems(doc)
         }
 
-        return AnimesPage(items.distinctBy { it.url }, false)
+        return AnimesPage(items.distinctBy { it.url.orEmpty() }, false)
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
@@ -90,7 +90,7 @@ class Vodu : Source() {
         val seriesDoc = document("$baseUrl/series?p=$page")
         val movies = moviesDoc?.let { parseItems(it) }.orEmpty()
         val series = seriesDoc?.let { parseItems(it) }.orEmpty()
-        val items = (movies + series).distinctBy { it.url }
+        val items = (movies + series).distinctBy { it.url.orEmpty() }
 
         val hasNext = moviesDoc?.selectFirst("a[rel=next], a:contains(›)") != null ||
             seriesDoc?.selectFirst("a[rel=next], a:contains(›)") != null
