@@ -256,6 +256,7 @@ class Egywatch : Source() {
             }
             val candidates = Regex("""(?i)(?:file|src|source)\s*[:=]\s*["']([^"']+\.(?:m3u8|mp4|mkv)(?:\?[^"']*)?)["']""")
                 .findAll(page).map { it.groupValues[1].replace("\\/", "/") }
+            var extracted = false
             for (stream in candidates) {
                 if (!stream.startsWith("http") || !seen.add(stream)) continue
                 val playHeaders = Headers.Builder().apply {
@@ -263,6 +264,19 @@ class Egywatch : Source() {
                     add("Referer", referer ?: link)
                 }.build()
                 output += Video(videoUrl = stream, videoTitle = "$server - مباشر", headers = playHeaders)
+                extracted = true
+            }
+
+            // Keep the original server entry visible when its page does not expose
+            // a direct media URL. Some hosts require their own player.
+            if (!extracted && seen.add(link)) {
+                output += Video(
+                    videoUrl = link,
+                    videoTitle = "$server - فتح المصدر",
+                    headers = Headers.Builder().apply {
+                        headers.forEach { (k, v) -> add(k, v) }
+                    }.build(),
+                )
             }
         }
         return output
