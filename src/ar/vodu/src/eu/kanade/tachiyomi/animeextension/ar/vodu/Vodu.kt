@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import extensions.utils.Source
 import extensions.utils.get
@@ -15,6 +16,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.net.URLEncoder
 
 class Vodu : Source() {
@@ -166,10 +172,40 @@ class Vodu : Source() {
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
         listOf(Hoster(hosterUrl = episode.url, hosterName = "Vodu"))
 
+    private fun parseSubtitleTracks(html: String): List<Track> {
+        val raw = Regex(
+            """buildSubtitleTracks\\((\\[\\{.*?\\}\\])\\s*\\)""",
+            RegexOption.DOT_MATCHES_ALL,
+        ).find(html)?.groupValues?.get(1) ?: Regex(
+            """const\\s+subtitlesRaw\\s*=\\s*(\\[\\{.*?\\}\\]);""",
+            RegexOption.DOT_MATCHES_ALL,
+        ).find(html)?.groupValues?.get(1) ?: return emptyList()
+
+        val subtitles = runCatching {
+            Json.parseToJsonElement(raw) as? JsonArray
+        }.getOrNull() ?: return emptyList()
+
+        return subtitles.mapNotNull { item ->
+            val subtitle = item as? JsonObject ?: return@mapNotNull null
+            val path = (subtitle["path"] as? JsonPrimitive)?.contentOrNull
+                ?.replace("\\\\/", "/")
+                ?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val url = absolute(path) ?: return@mapNotNull null
+            val language = (subtitle["label"] as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: (subtitle["lang_code"] as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: "Arabic"
+            Track(url, language)
+        }.distinctBy { it.url }
+    }
+
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val doc = document(hoster.hosterUrl, hoster.hosterUrl) ?: return emptyList()
         val html = doc.html()
         val output = mutableListOf<Video>()
+        val subtitleTracks = parseSubtitleTracks(html)
 
         val qualities = Regex(
             """const\s+qualitiesRaw\s*=\s*(\{.*?\});""",
@@ -193,6 +229,7 @@ class Vodu : Source() {
                         videoTitle = "$name $label",
                         resolution = label.filter { it.isDigit() }.toIntOrNull(),
                         headers = headers(hoster.hosterUrl),
+                        subtitleTracks = subtitleTracks,
                     )
                 }
             }
@@ -211,6 +248,7 @@ class Vodu : Source() {
                         videoUrl = videoUrl,
                         videoTitle = "$name Standard",
                         headers = headers(hoster.hosterUrl),
+                        subtitleTracks = subtitleTracks,
                     )
                 }
             }
