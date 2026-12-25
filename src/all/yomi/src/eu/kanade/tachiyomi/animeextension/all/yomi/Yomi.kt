@@ -55,7 +55,7 @@ class Yomi : Source() {
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val data = api("trending?page=$page&perPage=25") ?: return AnimesPage(emptyList(), false)
+        val data = api("anime/trending?page=$page&perPage=25") ?: return AnimesPage(emptyList(), false)
         val items = data.arr("results")?.objects()?.mapNotNull { it.toAnime() } ?: emptyList()
         val hasNext = data.obj("pagination")?.str("hasNextPage")?.toBooleanStrictOrNull() ?: (items.size >= 25)
         return AnimesPage(items, hasNext)
@@ -63,14 +63,14 @@ class Yomi : Source() {
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
-        val data = api("search?q=$q&page=$page&perPage=25") ?: return AnimesPage(emptyList(), false)
+        val data = api("anime/search?q=$q&page=$page&perPage=25") ?: return AnimesPage(emptyList(), false)
         val items = data.arr("results")?.objects()?.mapNotNull { it.toAnime() } ?: emptyList()
         val hasNext = data.obj("pagination")?.str("hasNextPage")?.toBooleanStrictOrNull() ?: (items.size >= 25)
         return AnimesPage(items, hasNext)
     }
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val data = api("detail?id=${anime.url}") ?: throw Exception("Unable to load anime details")
+        val data = api("anime?id=${anime.url}") ?: throw Exception("Unable to load anime details")
         return anime.apply {
             title = data.title()
             description = data.str("description") ?: description
