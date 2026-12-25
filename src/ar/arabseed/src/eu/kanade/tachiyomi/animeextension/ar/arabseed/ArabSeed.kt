@@ -137,7 +137,10 @@ class ArabSeed : Source() {
                 val encoded = link.substringAfter("id=").substringBefore("&")
                 link = runCatching { String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8) }.getOrDefault("")
             }
-            if (!link.startsWith("http") || !seen.add(link)) continue
+            if (link.startsWith("//")) link = "https:$link"
+            val parsedUrl = link.toHttpUrlOrNull() ?: continue
+            link = parsedUrl.toString()
+            if (!seen.add(link)) continue
             val server = el.attr("data-server").ifBlank { "ArabSeed" }
             val quality = el.attr("data-qu").ifBlank { "مشاهدة" }
             val direct = Regex("""(?i)\.(mp4|m3u8|mkv|webm)(\?.*)?$""").containsMatchIn(link)
