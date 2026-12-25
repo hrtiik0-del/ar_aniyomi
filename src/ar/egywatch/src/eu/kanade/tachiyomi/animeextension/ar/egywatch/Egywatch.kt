@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.ar.egywatch
 
-import androidx.annotation.Keep
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -21,7 +20,6 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.net.URLEncoder
 
-@Keep
 class Egywatch : Source() {
     override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
     override val name = "Egywatch"
