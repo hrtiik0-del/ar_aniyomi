@@ -144,13 +144,9 @@ class ArabSeed : Source() {
             if (!seen.add(link)) continue
             val server = el.attr("data-server").ifBlank { "ArabSeed" }
             val quality = el.attr("data-qu").ifBlank { "مشاهدة" }
-            val direct = Regex("""(?i)\.(mp4|m3u8|mkv|webm)(\?.*)?$""").containsMatchIn(link)
-            output += Video(
-                videoUrl = link,
-                videoTitle = if (direct) "$server - $quality" else "$server - فتح المصدر",
-                resolution = Regex("""\d+""").find(quality)?.value?.toIntOrNull(),
-                headers = Headers.headersOf("User-Agent", userAgent, "Referer", pageUrl),
-            )
+            val resolution = Regex("""\d+""").find(quality)?.value?.toIntOrNull()
+            val resolved = ArabSeedExtractors.resolve(client, link, pageUrl, server, resolution)
+            output += resolved
         }
         return output
     }
