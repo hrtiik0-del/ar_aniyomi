@@ -17,7 +17,7 @@ import kotlinx.coroutines.CancellationException
 class YouTube : Source() {
     override val name = "YouTube"
     override val lang = "all"
-    override val baseUrl = "https://yewtu.be"
+    override val baseUrl = "https://yt.chocolatemoo53.com"
     override val supportsLatest = true
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
@@ -50,7 +50,7 @@ class YouTube : Source() {
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
-        val json = api("/api/v1/trending?type=Music") ?: return AnimesPage(emptyList(), false)
+        val json = api("/api/v1/trending?type=music") ?: return AnimesPage(emptyList(), false)
         return AnimesPage(runCatching { JSONArray(json).items().mapNotNull { it.toVideo() } }.getOrDefault(emptyList()), false)
     }
     override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
