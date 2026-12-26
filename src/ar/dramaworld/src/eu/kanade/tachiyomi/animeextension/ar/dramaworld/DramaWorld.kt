@@ -172,20 +172,63 @@ class DramaWorld : Source() {
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val url = hoster.hosterUrl
-        // Direct media URLs returned by the provider API are supported here.
-        // External embed pages are listed as servers but are not reverse-engineered.
-        if (!Regex("\\.(m3u8|mp4|webm|mpd)(\\?|#|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
+        val pageUrl = hoster.hosterUrl
+        val mediaPattern = Regex(
+            """(?i)(https?:\\?/\\?/[^\\s"'<>\\\\]+?\\.(?:m3u8|mp4|webm|mpd)(?:\\?[^\\s"'<>]*)?)"""
+        )
+        val pageHeaders = requestHeaders.newBuilder()
+            .set("Referer", "$baseUrl/")
+            .add("Accept", "text/html,application/xhtml+xml,application/json,*/*")
+            .build()
+
+        // First handle URLs that the provider API exposes as actual media files.
+        if (Regex("""(?i)\\.(m3u8|mp4|webm|mpd)(\\?|#|$)""").containsMatchIn(pageUrl)) {
+            return listOf(
+                Video(
+                    videoUrl = pageUrl,
+                    videoTitle = hoster.hosterName,
+                    resolution = Regex("(2160|1440|1080|720|480|360)").find(pageUrl)?.value?.toIntOrNull(),
+                    headers = pageHeaders,
+                ),
+            )
+        }
+
+        // Some hosts publish a normal HTML5 video/source URL in their page. Read only
+        // explicitly exposed media URLs; do not attempt to defeat DRM, obfuscation or access controls.
+        val html = try {
+            client.get(pageUrl.toHttpUrl(), pageHeaders).use { response ->
+                if (!response.isSuccessful) return emptyList()
+                response.body.string()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             return emptyList()
         }
-        val headers = requestHeaders.newBuilder().set("Referer", "$baseUrl/").build()
-        return listOf(
+
+        val candidates = linkedSetOf<String>()
+        val document = org.jsoup.Jsoup.parse(html, pageUrl)
+        document.select("video[src], video source[src], source[src]").forEach { element ->
+            element.attr("abs:src").takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?.let(candidates::add)
+        }
+
+        // Also accept plainly exposed media URLs in page markup / JSON player configuration.
+        val normalized = html.replace("\\\\/", "/").replace("&amp;", "&")
+        mediaPattern.findAll(normalized).forEach { match ->
+            val raw = match.groupValues[1].replace("\\/", "/")
+            val absolute = runCatching { java.net.URI(pageUrl).resolve(raw).toString() }.getOrNull()
+            (absolute ?: raw).takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?.let(candidates::add)
+        }
+
+        return candidates.map { mediaUrl ->
             Video(
-                videoUrl = url,
+                videoUrl = mediaUrl,
                 videoTitle = hoster.hosterName,
-                resolution = Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.toIntOrNull(),
-                headers = headers,
-            ),
-        )
+                resolution = Regex("(2160|1440|1080|720|480|360)").find(mediaUrl)?.value?.toIntOrNull(),
+                headers = pageHeaders.newBuilder().set("Referer", pageUrl).build(),
+            )
+        }
     }
 }
