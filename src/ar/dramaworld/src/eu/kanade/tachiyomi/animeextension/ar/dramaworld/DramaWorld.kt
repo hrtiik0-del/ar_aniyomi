@@ -236,7 +236,7 @@ class DramaWorld : Source() {
 
     private fun parseMediaLinks(body: String?): List<Pair<String, Int?>> {
         if (body.isNullOrBlank()) return emptyList()
-        val text = body.replace("\\\\/", "/").replace("&amp;", "&").trim()
+        val text = body.replace("\\/", "/").replace("&amp;", "&").trim()
         val found = linkedMapOf<String, Int?>()
         val filePattern = Regex("""(?is)file\s*[:=]\s*["'](https?://[^"']+)["']""")
         filePattern.findAll(text).forEach { match ->
