@@ -133,35 +133,57 @@ class AnimeNest : Source() {
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val doc = page(episode.url) ?: return emptyList()
         val candidates = linkedMapOf<String, String>()
-        val urlPattern = Regex("""https?://[^\s"'<>]+""")
-        for (el in doc.select("a[href],iframe[src],[data-src],[data-link],[data-url],[data-embed],[onclick]")) {
+        val urlPattern = Regex("""https?://[^\\s"'<>]+""")
+        val relativePattern = Regex("""(?:"|')((?:/|\\./|\\../)(?:embed|player|watch|server|video)[^"'\\s]*)["']""", RegexOption.IGNORE_CASE)
+        val episodeBase = runCatching { episode.url.toHttpUrl() }.getOrNull() ?: return emptyList()
+
+        // Some server selectors expose their URL through data attributes or inline handlers.
+        val selectors = "a[href], iframe[src], button, [role=tab], [data-src], [data-link], [data-url], [data-embed], [data-embed-url], [data-server-url], [data-hoster], [onclick], [value]"
+        for (el in doc.select(selectors)) {
             val label = el.text().trim().ifBlank { el.attr("title") }
-                .ifBlank { el.attr("data-server") }.ifBlank { "مشغل" }
+                .ifBlank { el.attr("data-server") }
+                .ifBlank { el.attr("aria-label") }
+                .ifBlank { "مشغل" }
             val values = mutableListOf<String>()
-            listOf("href", "src", "data-src", "data-link", "data-url", "data-embed", "onclick").forEach { key ->
+            listOf(
+                "href", "src", "data-src", "data-link", "data-url", "data-embed",
+                "data-embed-url", "data-server-url", "data-hoster", "onclick", "value",
+            ).forEach { key ->
                 val value = el.attr(key).trim()
                 if (value.isNotEmpty()) {
                     values += value
                     urlPattern.findAll(value).forEach { values += it.value }
+                    relativePattern.findAll(value).forEach { values += it.groupValues[1] }
                 }
             }
-            for (raw in values) {
+
+            for (rawValue in values) {
+                val raw = rawValue.trim().replace("&amp;", "&")
                 val resolved = runCatching {
                     when {
                         raw.startsWith("//") -> "https:$raw"
-                        raw.startsWith("http") -> raw
-                        else -> baseUrl.toHttpUrl().resolve(raw)?.toString().orEmpty()
+                        raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                        raw.startsWith("/") || raw.startsWith("./") || raw.startsWith("../") ->
+                            episodeBase.resolve(raw)?.toString().orEmpty()
+                        else -> ""
                     }
                 }.getOrDefault("")
                 if (!resolved.startsWith("http")) continue
-                val host = resolved.toHttpUrl().host
-                if (host.endsWith("animenest.co") || host.contains("mega.nz") ||
-                    host.contains("facebook.com") || host.contains("twitter.com") ||
-                    host.contains("instagram.com")) continue
+
+                val host = runCatching { resolved.toHttpUrl().host }.getOrDefault("")
+                if (host.contains("facebook.com") || host.contains("twitter.com") ||
+                    host.contains("instagram.com") || host.contains("t.me")) continue
                 if (resolved.contains("/episode/") || resolved.contains("/anime/")) continue
+
+                // Keep same-site embed/player endpoints; they may redirect to the actual server.
+                if (host.endsWith("animenest.co") &&
+                    !Regex("""/(?:embed|player|watch|server|video)(?:/|\\?|$)""", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(resolved.substringAfter("animenest.co"))) continue
+
                 candidates.putIfAbsent(resolved, label)
             }
         }
+
         return candidates.map { (url, label) ->
             Hoster(
                 hosterUrl = url,
