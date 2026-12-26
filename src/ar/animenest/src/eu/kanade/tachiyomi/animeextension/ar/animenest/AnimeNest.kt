@@ -172,26 +172,66 @@ class AnimeNest : Source() {
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val referer = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: baseUrl
-        val target = hoster.hosterUrl
-        val direct = target.contains(".m3u8") || target.contains(".mp4")
-        val urls = if (direct) listOf(target) else {
-            val doc = page(target, referer) ?: return emptyList()
-            val found = linkedSetOf<String>()
-            doc.select("video[src],source[src],iframe[src]").forEach { el ->
-                val src = el.attr("abs:src")
-                if (src.startsWith("http")) found.add(src)
+        val episodeReferer = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: baseUrl
+        val found = linkedMapOf<String, String>()
+        val visited = mutableSetOf<String>()
+        val mediaPattern = Regex("""https?://[^\\s"'<>\\\\]+?\\.(?:m3u8|mp4)(?:\\?[^\\s"'<>\\\\]*)?""", RegexOption.IGNORE_CASE)
+
+        suspend fun collect(url: String, referer: String, depth: Int) {
+            if (depth > 4 || !visited.add(url)) return
+
+            if (url.contains(".m3u8", true) || url.contains(".mp4", true)) {
+                found.putIfAbsent(url, referer)
+                return
             }
-            Regex("""https?://[^\s"'<>]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?""")
-                .findAll(doc.html()).forEach { found.add(it.value.replace("&amp;", "&")) }
-            found.toList()
+
+            val doc = page(url, referer) ?: return
+
+            doc.select("video[src],video source[src],source[src]").forEach { element ->
+                val mediaUrl = element.attr("abs:src")
+                if (mediaUrl.startsWith("http") &&
+                    (mediaUrl.contains(".m3u8", true) || mediaUrl.contains(".mp4", true))) {
+                    found.putIfAbsent(mediaUrl, url)
+                }
+            }
+
+            doc.select("iframe[src], video[src]").forEach { element ->
+                val childUrl = element.attr("abs:src")
+                if (childUrl.startsWith("http")) {
+                    if (childUrl.contains(".m3u8", true) || childUrl.contains(".mp4", true)) {
+                        found.putIfAbsent(childUrl, url)
+                    } else if (element.tagName() == "iframe") {
+                        collect(childUrl, url, depth + 1)
+                    }
+                }
+            }
+
+            mediaPattern.findAll(doc.html()).forEach { match ->
+                val mediaUrl = match.value.replace("&amp;", "&")
+                found.putIfAbsent(mediaUrl, url)
+            }
+
+            // Some players store their source URL in data attributes or JavaScript strings.
+            doc.select("[src], [data-src], [data-url], [data-video], [data-file]").forEach { element ->
+                listOf("src", "data-src", "data-url", "data-video", "data-file").forEach { key ->
+                    val raw = element.attr(key).trim().replace("&amp;", "&")
+                    if (raw.startsWith("http") &&
+                        (raw.contains(".m3u8", true) || raw.contains(".mp4", true))) {
+                        found.putIfAbsent(raw, url)
+                    }
+                }
+            }
         }
-        return urls.map { url ->
+
+        collect(hoster.hosterUrl, episodeReferer, 0)
+
+        return found.map { (mediaUrl, referer) ->
             Video(
-                videoUrl = url,
+                videoUrl = mediaUrl,
                 videoTitle = hoster.hosterName,
-                resolution = Regex("""(2160|1440|1080|720|480|360)""").find(url)?.value?.toIntOrNull(),
-                headers = requestHeaders.newBuilder().set("Referer", target).build(),
+                resolution = Regex("""(2160|1440|1080|720|480|360)""")
+                    .find(mediaUrl)?.value?.toIntOrNull(),
+                headers = requestHeaders.newBuilder().set("Referer", referer).build(),
             )
         }.distinctBy { it.videoUrl }
     }
