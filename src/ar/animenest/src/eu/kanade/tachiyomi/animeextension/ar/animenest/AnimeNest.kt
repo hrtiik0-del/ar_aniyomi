@@ -29,13 +29,13 @@ class AnimeNest : Source() {
     override val supportsLatest = true
 
     private val ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
-    private val headers = Headers.Builder()
+    private val requestHeaders = Headers.Builder()
         .add("User-Agent", ua)
         .add("Accept-Language", "ar,en-US;q=0.9")
         .build()
 
     private suspend fun page(url: String, referer: String? = null): Document? = try {
-        val h = headers.newBuilder().apply { referer?.let { set("Referer", it) } }.build()
+        val h = requestHeaders.newBuilder().apply { referer?.let { set("Referer", it) } }.build()
         val response = client.get(url.toHttpUrl(), h, ensureSuccess = false)
         if (!response.isSuccessful) {
             response.close()
@@ -58,8 +58,8 @@ class AnimeNest : Source() {
         return SAnime.create().apply {
             url = href
             this.title = title
-            thumbnail_url = img?.let {
-                it.attr("abs:src").ifBlank { it.attr("abs:data-src") }.ifBlank { it.attr("abs:data-lazy-src") }
+            thumbnail_url = img?.run {
+                attr("abs:src").ifBlank { attr("abs:data-src") }.ifBlank { attr("abs:data-lazy-src") }
             }?.takeIf { it.isNotBlank() }
         }
     }
@@ -165,8 +165,8 @@ class AnimeNest : Source() {
                 videoUrl = url,
                 videoTitle = hoster.hosterName,
                 resolution = Regex("""(2160|1440|1080|720|480|360)""").find(url)?.value?.toIntOrNull(),
-                headers = headers.newBuilder().set("Referer", target).build(),
+                headers = requestHeaders.newBuilder().set("Referer", target).build(),
             )
-        }.distinctBy { it.url }
+        }.distinctBy { it.videoUrl }
     }
 }
