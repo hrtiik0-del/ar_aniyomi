@@ -13,6 +13,8 @@ import extensions.utils.Source
 import extensions.utils.get
 import extensions.utils.parseAs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -171,69 +173,148 @@ class DramaWorld : Source() {
         }.distinctBy { it.hosterUrl }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val pageUrl = hoster.hosterUrl
+    private data class ScraperRule(val endpoint: String, val post: Boolean)
+
+    private val scraperBase = "https://mawdhou3.com/"
+    private val browserHeaders = Headers.Builder()
+        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36")
+        .add("Accept-Language", "en-US,en;q=0.9")
+        .add("Accept", "text/html,application/xhtml+xml,application/json,*/*")
+        .build()
+
+    private val scraperRules = mapOf(
+        "earnvids" to ScraperRule("scrapefinal/earnvids.php", true),
+        "minochinos" to ScraperRule("scrapefinal/earnvids.php", true),
+        "callistanise" to ScraperRule("scrapefinal/earnvids.php", true),
+        "hanerix" to ScraperRule("scrapefinal/earnvids.php", true),
+        "morencius" to ScraperRule("scrapefinal/earnvids.php", true),
+        "streamwish" to ScraperRule("scrapefinal/earnvids.php", true),
+        "mp4plus" to ScraperRule("scrapefinal/earnvids.php", true),
+        "stmruby" to ScraperRule("scrapefinal/earnvids.php", true),
+        "streamruby" to ScraperRule("scrapefinal/earnvids.php", true),
+        "vidspeed" to ScraperRule("scrapefinal/earnvids.php", true),
+        "vidspeeds" to ScraperRule("scrapefinal/earnvids.php", true),
+        "vidoba" to ScraperRule("scrapefinal/turki.php", false),
+        "vidobahd" to ScraperRule("scrapefinal/turki.php", false),
+        "film77" to ScraperRule("scrapefinal/turki.php", false),
+        "okhd" to ScraperRule("scrapefinal/turki.php", false),
+        "laroza" to ScraperRule("scrapefinal/turki.php", false),
+        "turkiiiijdid" to ScraperRule("scrapefinal/turki.php", false),
+        "upzur" to ScraperRule("scrapefinal/upzur.php", true),
+        "vidaraa" to ScraperRule("scrapefinal/vidaara.php", true),
+        "vidara" to ScraperRule("scrapefinal/vidaara.php", true),
+        "luluvdo" to ScraperRule("scrapefinal/extractm3u8.php", true),
+        "lulustream" to ScraperRule("scrapefinal/extractm3u8.php", true),
+        "uqload" to ScraperRule("scrapefinal/uqload.php", false)
+    )
+
+    private fun hostLabel(url: String): String? {
+        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: return null
+        val parts = host.split('.').filter { it.isNotBlank() }
+        return if (parts.size >= 2) parts[parts.size - 2] else parts.firstOrNull()
+    }
+
+    private suspend fun requestText(
+        url: String,
+        headers: Headers,
+        referer: String? = null,
+        body: okhttp3.RequestBody? = null
+    ): String? = try {
+        withContext(Dispatchers.IO) {
+            val builder = okhttp3.Request.Builder().url(url).headers(headers)
+            if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+            if (body == null) builder.get() else builder.post(body)
+            client.newCall(builder.build()).execute().use { response ->
+                if (response.isSuccessful) response.body.string() else null
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun parseMediaLinks(body: String?): List<Pair<String, Int?>> {
+        if (body.isNullOrBlank()) return emptyList()
+        val text = body.replace("\\\\/", "/").replace("&amp;", "&").trim()
+        val found = linkedMapOf<String, Int?>()
+        val filePattern = Regex("""(?is)file\s*[:=]\s*["'](https?://[^"']+)["']""")
+        filePattern.findAll(text).forEach { match ->
+            val url = match.groupValues[1].trim()
+            val tail = text.substring(match.range.last + 1).take(300)
+            val quality = Regex("""(?i)label\s*[:=]\s*["']([^"']+)["']""")
+                .find(tail)?.groupValues?.getOrNull(1)
+            val height = quality?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
+            if (url.startsWith("http")) found[url] = height
+        }
         val mediaPattern = Regex(
-            """(?i)(https?://[^\s"'<>\\]+?\.(?:m3u8|mp4|webm|mpd)(?:\?[^\s"'<>]*)?)"""
+            """(?i)(https?://[^\s"'<>\\]+?\.(?:m3u8|mp4|webm|mkv|mpd)(?:\?[^\s"'<>]*)?)"""
         )
-        val pageHeaders = requestHeaders.newBuilder()
-            .set("Referer", "$baseUrl/")
-            .add("Accept", "text/html,application/xhtml+xml,application/json,*/*")
+        mediaPattern.findAll(text).forEach { match ->
+            val url = match.groupValues[1].trimEnd(')', ']', '}', ',', ';')
+            if (url.startsWith("http")) found.putIfAbsent(url, null)
+        }
+        return found.map { it.key to it.value }
+    }
+
+    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+        val pageUrl = hoster.hosterUrl.trim()
+        if (!pageUrl.startsWith("https://") && !pageUrl.startsWith("http://")) return emptyList()
+
+        val host = runCatching { java.net.URI(pageUrl).host?.lowercase() }.getOrNull() ?: return emptyList()
+        val playHeaders = Headers.Builder()
+            .add("User-Agent", browserHeaders["User-Agent"] ?: "Mozilla/5.0")
+            .add("Accept-Language", browserHeaders["Accept-Language"] ?: "en-US,en;q=0.9")
+            .add("Referer", "https://" + host + "/")
+            .add("Origin", "https://" + host)
             .build()
 
-        // First handle URLs that the provider API exposes as actual media files.
-        if (Regex("""(?i)\.(m3u8|mp4|webm|mpd)(\?|#|$)""").containsMatchIn(pageUrl)) {
-            return listOf(
-                Video(
-                    videoUrl = pageUrl,
-                    videoTitle = hoster.hosterName,
-                    resolution = Regex("(2160|1440|1080|720|480|360)").find(pageUrl)?.value?.toIntOrNull(),
-                    headers = pageHeaders,
-                ),
-            )
-        }
-
-        // Some hosts publish a normal HTML5 video/source URL in their page. Read only
-        // explicitly exposed media URLs; do not attempt to defeat DRM, obfuscation or access controls.
-        val html = try {
-            client.get(pageUrl.toHttpUrl(), pageHeaders).use { response ->
-                if (!response.isSuccessful) return emptyList()
-                response.body.string()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            return emptyList()
-        }
-
-        val candidates = linkedSetOf<String>()
-        // Parse standard HTML5 video/source tags without an additional HTML dependency.
-        Regex("""(?is)<(?:video|source)\b[^>]*>""").findAll(html).forEach { tag ->
-            val src = Regex("""(?i)\bsrc\s*=\s*["']([^"']+)["']""")
-                .find(tag.value)?.groupValues?.getOrNull(1)
-                ?.replace("&amp;", "&")
-                ?: return@forEach
-            val absolute = runCatching { java.net.URI(pageUrl).resolve(src).toString() }.getOrNull()
-            (absolute ?: src).takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                ?.let(candidates::add)
-        }
-
-        // Also accept plainly exposed media URLs in page markup / JSON player configuration.
-        val normalized = html.replace("\\\\/", "/").replace("&amp;", "&")
-        mediaPattern.findAll(normalized).forEach { match ->
-            val raw = match.groupValues[1].replace("\\/", "/")
-            val absolute = runCatching { java.net.URI(pageUrl).resolve(raw).toString() }.getOrNull()
-            (absolute ?: raw).takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                ?.let(candidates::add)
-        }
-
-        return candidates.map { mediaUrl ->
+        fun videos(links: List<Pair<String, Int?>>): List<Video> = links.distinctBy { it.first }.map { (url, quality) ->
             Video(
-                videoUrl = mediaUrl,
-                videoTitle = hoster.hosterName,
-                resolution = Regex("(2160|1440|1080|720|480|360)").find(mediaUrl)?.value?.toIntOrNull(),
-                headers = pageHeaders.newBuilder().set("Referer", pageUrl).build(),
+                videoUrl = url,
+                videoTitle = if (quality != null) hoster.hosterName + " " + quality + "p" else hoster.hosterName,
+                resolution = quality ?: Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.toIntOrNull(),
+                headers = playHeaders.newBuilder().set("Referer", pageUrl).build()
             )
         }
+
+        // A source URL may already be a public media file.
+        if (Regex("""(?i)\.(m3u8|mp4|webm|mkv|mpd)(\?|#|$)""").containsMatchIn(pageUrl)) {
+            return videos(listOf(pageUrl to null))
+        }
+
+        // Fetch the embed using the same browser identity used for playback.
+        val embedHtml = requestText(pageUrl, browserHeaders, referer = baseUrl + "/")
+        val direct = parseMediaLinks(embedHtml)
+        if (direct.isNotEmpty()) return videos(direct)
+
+        // Match the host-specific public resolver used by the original DramaWorld provider.
+        val rule = scraperRules[hostLabel(pageUrl)] ?: return emptyList()
+        val encodedUrl = URLEncoder.encode(pageUrl, "UTF-8")
+        val scraperHeaders = browserHeaders.newBuilder()
+            .set("Referer", scraperBase)
+            .build()
+
+        val resolved = if (rule.post && !embedHtml.isNullOrBlank()) {
+            val form = okhttp3.FormBody.Builder()
+                .add("content", embedHtml)
+                .add("url", pageUrl)
+                .build()
+            parseMediaLinks(
+                requestText(scraperBase + rule.endpoint, scraperHeaders, referer = scraperBase, body = form)
+            )
+        } else {
+            emptyList()
+        }
+        if (resolved.isNotEmpty()) return videos(resolved)
+
+        // Some resolver endpoints accept the embed URL as an api query parameter.
+        val fallback = parseMediaLinks(
+            requestText(scraperBase + rule.endpoint + "?api=" + encodedUrl, scraperHeaders, referer = scraperBase)
+        )
+        if (fallback.isNotEmpty()) return videos(fallback)
+
+        // Keep a final direct-page scan for hosts whose resolver is not listed.
+        return videos(parseMediaLinks(embedHtml))
     }
 }
