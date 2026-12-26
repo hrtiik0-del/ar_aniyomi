@@ -174,7 +174,7 @@ class DramaWorld : Source() {
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val pageUrl = hoster.hosterUrl
         val mediaPattern = Regex(
-            """(?i)(https?:\\?/\\?/[^\\s"'<>\\\\]+?\\.(?:m3u8|mp4|webm|mpd)(?:\\?[^\\s"'<>]*)?)"""
+            """(?i)(https?://[^\s"'<>\\]+?\.(?:m3u8|mp4|webm|mpd)(?:\?[^\s"'<>]*)?)"""
         )
         val pageHeaders = requestHeaders.newBuilder()
             .set("Referer", "$baseUrl/")
@@ -182,7 +182,7 @@ class DramaWorld : Source() {
             .build()
 
         // First handle URLs that the provider API exposes as actual media files.
-        if (Regex("""(?i)\\.(m3u8|mp4|webm|mpd)(\\?|#|$)""").containsMatchIn(pageUrl)) {
+        if (Regex("""(?i)\.(m3u8|mp4|webm|mpd)(\?|#|$)""").containsMatchIn(pageUrl)) {
             return listOf(
                 Video(
                     videoUrl = pageUrl,
@@ -208,8 +208,8 @@ class DramaWorld : Source() {
 
         val candidates = linkedSetOf<String>()
         // Parse standard HTML5 video/source tags without an additional HTML dependency.
-        Regex("""(?is)<(?:video|source)\\b[^>]*>""").findAll(html).forEach { tag ->
-            val src = Regex("""(?i)\\bsrc\\s*=\\s*["']([^"']+)["']""")
+        Regex("""(?is)<(?:video|source)\b[^>]*>""").findAll(html).forEach { tag ->
+            val src = Regex("""(?i)\bsrc\s*=\s*["']([^"']+)["']""")
                 .find(tag.value)?.groupValues?.getOrNull(1)
                 ?.replace("&amp;", "&")
                 ?: return@forEach
