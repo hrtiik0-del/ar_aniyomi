@@ -234,25 +234,32 @@ class DramaWorld : Source() {
         null
     }
 
+    private fun isDirectMediaUrl(value: String): Boolean {
+        val path = runCatching { java.net.URI(value).path }.getOrNull() ?: return false
+        return Regex("""(?i)\.(m3u8|mp4|webm|mkv|mpd)$""").containsMatchIn(path)
+    }
+
     private fun parseMediaLinks(body: String?): List<Pair<String, Int?>> {
         if (body.isNullOrBlank()) return emptyList()
         val text = body.replace("\\/", "/").replace("&amp;", "&").trim()
         val found = linkedMapOf<String, Int?>()
 
+        fun valueString(value: kotlinx.serialization.json.JsonElement?): String? =
+            (value as? JsonPrimitive)?.contentOrNull
+
         fun add(urlValue: String?, qualityValue: String? = null) {
-            val url = urlValue?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: return
+            val url = urlValue?.trim()?.trimEnd(')', ']', '}', ',', ';')
+                ?.takeIf { (it.startsWith("http://") || it.startsWith("https://")) && isDirectMediaUrl(it) }
+                ?: return
             val quality = qualityValue?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
             found[url] = quality
         }
-
-        fun valueString(value: kotlinx.serialization.json.JsonElement?): String? =
-            (value as? JsonPrimitive)?.contentOrNull
 
         fun addArray(content: JsonArray?, qualities: JsonArray? = null) {
             content?.forEachIndexed { index, item ->
                 val itemObject = item as? JsonObject
                 val url = valueString(item) ?: itemObject?.let {
-                    valueString(it["file"]) ?: valueString(it["url"])
+                    valueString(it["file"]) ?: valueString(it["url"]) ?: valueString(it["src"])
                 }
                 val quality = valueString(qualities?.getOrNull(index))
                     ?: itemObject?.let { valueString(it["label"]) ?: valueString(it["quality"]) }
@@ -260,7 +267,20 @@ class DramaWorld : Source() {
             }
         }
 
-        // Accept the JSON layouts supported by the original DramaWorld host extractor.
+        // Traverse nested public JSON payloads, but emit only explicit media-file URLs.
+        fun scanJson(element: kotlinx.serialization.json.JsonElement) {
+            when (element) {
+                is JsonObject -> element.forEach { (key, value) ->
+                    if (key.lowercase() in setOf("file", "url", "src", "source", "link", "video", "stream")) {
+                        add(valueString(value))
+                    }
+                    scanJson(value)
+                }
+                is JsonArray -> element.forEach(::scanJson)
+                else -> Unit
+            }
+        }
+
         val json = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(text)
         }.getOrNull()
@@ -274,8 +294,12 @@ class DramaWorld : Source() {
                 addArray(json["sources"] as? JsonArray)
                 addArray(json["links"] as? JsonArray)
                 add(valueString(json["file"]) ?: valueString(json["url"]))
+                scanJson(json)
             }
-            is JsonArray -> addArray(json)
+            is JsonArray -> {
+                addArray(json)
+                scanJson(json)
+            }
             else -> Unit
         }
 
@@ -291,11 +315,10 @@ class DramaWorld : Source() {
             """(?i)(https?://[^\s"'<>\\]+?\.(?:m3u8|mp4|webm|mkv|mpd)(?:\?[^\s"'<>]*)?)"""
         )
         mediaPattern.findAll(text).forEach { match ->
-            add(match.groupValues[1].trimEnd(')', ']', '}', ',', ';'))
+            add(match.groupValues[1])
         }
         return found.map { it.key to it.value }
     }
-
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val pageUrl = hoster.hosterUrl.trim()
         if (!pageUrl.startsWith("https://") && !pageUrl.startsWith("http://")) return emptyList()
@@ -318,7 +341,7 @@ class DramaWorld : Source() {
         }
 
         // A source URL may already be a public media file.
-        if (Regex("""(?i)\.(m3u8|mp4|webm|mkv|mpd)(\?|#|$)""").containsMatchIn(pageUrl)) {
+        if (isDirectMediaUrl(pageUrl)) {
             return videos(listOf(pageUrl to null))
         }
 
