@@ -133,8 +133,8 @@ class AnimeNest : Source() {
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val doc = page(episode.url) ?: return emptyList()
         val candidates = linkedMapOf<String, String>()
-        val urlPattern = Regex("""https?://[^\\s"'<>]+""")
-        val relativePattern = Regex("""(?:"|')((?:/|\\./|\\../)(?:embed|player|watch|server|video)[^"'\\s]*)["']""", RegexOption.IGNORE_CASE)
+        val urlPattern = Regex("""https?://[^\s"'<>]+""")
+        val relativePattern = Regex("""(?:"|')((?:/|\.\/|\.\./)(?:embed|player|watch|server|video)[^"'\s]*)["']""", RegexOption.IGNORE_CASE)
         val episodeBase = runCatching { episode.url.toHttpUrl() }.getOrNull() ?: return emptyList()
 
         // Some server selectors expose their URL through data attributes or inline handlers.
