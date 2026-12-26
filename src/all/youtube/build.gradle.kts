@@ -1,0 +1,13 @@
+import io.github.secozzi.gradle.api.ContentWarning
+
+plugins { alias(proj.plugins.extension) }
+
+extension {
+    name = "YouTube"
+    versionCode = 1
+    contentWarning = ContentWarning.SAFE
+}
+
+dependencies {
+    implementation("org.jspecify:jspecify:1.0.0")
+}
