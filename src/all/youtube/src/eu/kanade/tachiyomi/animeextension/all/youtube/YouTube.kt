@@ -42,7 +42,7 @@ class YouTube : Source() {
         return SAnime.create().apply {
             url = id
             title = str("title").ifBlank { "YouTube video" }
-            thumbnail_url = thumb.ifBlank { str("thumbnail", "thumbnailUrl") }.ifBlank { "https://i.ytimg.com/vi/$"+"{id}/hqdefault.jpg" }
+            thumbnail_url = thumb.ifBlank { str("thumbnail", "thumbnailUrl") }.ifBlank { "https://i.ytimg.com/vi/${id}/hqdefault.jpg" }
             description = str("author")
         }
     }
@@ -57,12 +57,12 @@ class YouTube : Source() {
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (page > 1 || query.isBlank()) return AnimesPage(emptyList(), false)
         val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
-        val json = api("/api/v1/search?q=$"+"{encoded}&type=video") ?: return AnimesPage(emptyList(), false)
+        val json = api("/api/v1/search?q=${encoded}&type=video") ?: return AnimesPage(emptyList(), false)
         return AnimesPage(runCatching { JSONArray(json).items().mapNotNull { it.toVideo() } }.getOrDefault(emptyList()), false)
     }
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val json = api("/api/v1/videos/$"+"{anime.url}") ?: return anime
+        val json = api("/api/v1/videos/${anime.url}") ?: return anime
         val obj = runCatching { JSONObject(json) }.getOrNull() ?: return anime
         return anime.apply {
             title = obj.str("title").ifBlank { title }
@@ -80,7 +80,7 @@ class YouTube : Source() {
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(Hoster(hosterUrl = episode.url, hosterName = "YouTube"))
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val json = api("/api/v1/videos/$"+"{hoster.hosterUrl}") ?: return emptyList()
+        val json = api("/api/v1/videos/${hoster.hosterUrl}") ?: return emptyList()
         val obj = runCatching { JSONObject(json) }.getOrNull() ?: return emptyList()
         val output = mutableListOf<Video>()
         for (format in (obj.optJSONArray("formatStreams") ?: JSONArray()).items()) {
