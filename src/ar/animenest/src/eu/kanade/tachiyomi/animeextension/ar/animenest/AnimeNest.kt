@@ -139,16 +139,19 @@ class AnimeNest : Source() {
         val relativePattern = Regex("""(?:"|')((?:/|\.\/|\.\./)(?:embed|player|watch|server|video)[^"'\s]*)["']""", RegexOption.IGNORE_CASE)
         val episodeBase = runCatching { episode.url.toHttpUrl() }.getOrNull() ?: return emptyList()
 
-        // Some server selectors expose their URL through data attributes or inline handlers.
-        val selectors = "a[href], iframe[src], button, [role=tab], [data-src], [data-link], [data-url], [data-embed], [data-embed-url], [data-server-url], [data-hoster], [onclick], [value]"
+        // AnimeNest server lists may store each mirror in li[data-watch],
+        // rather than in an anchor href or iframe src.
+        val selectors = "li[data-watch], [data-watch], a[href], iframe[src], button, [role=tab], [data-src], [data-link], [data-url], [data-embed], [data-embed-url], [data-server-url], [data-hoster], [onclick], [value]"
         for (el in doc.select(selectors)) {
-            val label = el.text().trim().ifBlank { el.attr("title") }
+            val label = el.selectFirst(".watch-server-name, .server-name, .server, .name")?.text()?.trim().orEmpty()
+                .ifBlank { el.text().trim() }
+                .ifBlank { el.attr("title") }
                 .ifBlank { el.attr("data-server") }
                 .ifBlank { el.attr("aria-label") }
                 .ifBlank { "مشغل" }
             val values = mutableListOf<String>()
             listOf(
-                "href", "src", "data-src", "data-link", "data-url", "data-embed",
+                "href", "src", "data-watch", "data-src", "data-link", "data-url", "data-embed",
                 "data-embed-url", "data-server-url", "data-hoster", "onclick", "value",
             ).forEach { key ->
                 val value = el.attr(key).trim()
