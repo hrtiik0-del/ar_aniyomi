@@ -178,29 +178,69 @@ class Egywatch : Source() {
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
         listOf(Hoster(hosterUrl = episode.url, hosterName = name))
 
-    private suspend fun videosFor(token: String): List<JsonObject> {
+    // API deployments may wrap the payload in data/result/item objects, and
+    // some episode records contain videos below another nested object.
+    private fun collectVideoItems(element: JsonElement?, depth: Int = 0): List<JsonObject> {
+        if (element == null || depth > 8) return emptyList()
+        return when (element) {
+            is JsonArray -> element.flatMap { collectVideoItems(it, depth + 1) }
+            is JsonObject -> {
+                if (element.str("link", "url")?.startsWith("http") == true) {
+                    listOf(element)
+                } else {
+                    element.values.flatMap { collectVideoItems(it, depth + 1) }
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
+    private fun findEpisode(element: JsonElement?, episodeNo: Int, depth: Int = 0): JsonObject? {
+        if (element == null || depth > 8) return null
+        return when (element) {
+            is JsonArray -> element.firstNotNullOfOrNull { findEpisode(it, episodeNo, depth + 1) }
+            is JsonObject -> {
+                if (element.str("episode_number")?.toIntOrNull() == episodeNo &&
+                    collectVideoItems(element["videos"]).isNotEmpty()
+                ) element
+                else element.values.firstNotNullOfOrNull { findEpisode(it, episodeNo, depth + 1) }
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun videosFor(rawToken: String): List<JsonObject> {
+        val token = rawToken.substringAfterLast("/").substringAfterLast("?").let {
+            if (it.startsWith("movie:") || it.startsWith("live:") || it.startsWith("ep:")) it
+            else rawToken.substringAfter("movie:", rawToken.substringAfter("live:", rawToken.substringAfter("ep:", rawToken)))
+                .let { value ->
+                    when {
+                        rawToken.contains("movie:") -> "movie:$value"
+                        rawToken.contains("live:") -> "live:$value"
+                        rawToken.contains("ep:") -> "ep:$value"
+                        else -> value
+                    }
+                }
+        }
         val parts = token.split(":")
-        val codeId = parts.getOrNull(1) ?: return emptyList()
-        val data = when (parts.firstOrNull()) {
+        val codeId = parts.getOrNull(1)?.substringBefore("/") ?: return emptyList()
+        val data: JsonElement? = when (parts.firstOrNull()) {
             "movie" -> request("media/detail/$codeId/$code")
             "live" -> request("stream/show/$codeId/$code")
             "ep" -> {
-                val seasonId = codeId
                 val epNo = parts.getOrNull(2)?.toIntOrNull() ?: return emptyList()
-                val candidates = listOf("series/season", "animes/season")
                 var found: JsonObject? = null
-                for (prefix in candidates) {
-                    val season = request("$prefix/$seasonId/$code") ?: continue
-                    val episode = season.arr("episodes").firstOrNull {
-                        it.str("episode_number")?.toIntOrNull() == epNo
-                    }
-                    if (episode != null) { found = episode; break }
+                for (prefix in listOf("series/season", "animes/season")) {
+                    val season = request("$prefix/$codeId/$code") ?: continue
+                    found = findEpisode(season, epNo)
+                    if (found != null) break
                 }
                 found
             }
             else -> null
         }
-        return data?.arr("videos").orEmpty()
+        return collectVideoItems(data?.let { if (it is JsonObject) it["videos"] ?: it else it })
+            .distinctBy { it.str("link", "url") }
     }
 
     private fun parseHeader(raw: String?): Pair<String?, Map<String, String>> {
@@ -225,7 +265,7 @@ class Egywatch : Source() {
         val output = mutableListOf<Video>()
         val seen = mutableSetOf<String>()
         for (item in videosFor(hoster.hosterUrl)) {
-            val link = item.str("link")?.trim()?.takeIf { it.startsWith("http") } ?: continue
+            val link = item.str("link", "url")?.trim()?.takeIf { it.startsWith("http") } ?: continue
             val server = item.str("server") ?: "Egywatch"
             val ua = item.str("useragent")
             val (referer, extraHeaders) = parseHeader(item.str("header"))
