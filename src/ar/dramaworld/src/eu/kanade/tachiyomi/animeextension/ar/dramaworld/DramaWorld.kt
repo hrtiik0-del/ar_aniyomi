@@ -207,9 +207,14 @@ class DramaWorld : Source() {
         }
 
         val candidates = linkedSetOf<String>()
-        val document = org.jsoup.Jsoup.parse(html, pageUrl)
-        document.select("video[src], video source[src], source[src]").forEach { element ->
-            element.attr("abs:src").takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        // Parse standard HTML5 video/source tags without an additional HTML dependency.
+        Regex("""(?is)<(?:video|source)\\b[^>]*>""").findAll(html).forEach { tag ->
+            val src = Regex("""(?i)\\bsrc\\s*=\\s*["']([^"']+)["']""")
+                .find(tag.value)?.groupValues?.getOrNull(1)
+                ?.replace("&amp;", "&")
+                ?: return@forEach
+            val absolute = runCatching { java.net.URI(pageUrl).resolve(src).toString() }.getOrNull()
+            (absolute ?: src).takeIf { it.startsWith("http://") || it.startsWith("https://") }
                 ?.let(candidates::add)
         }
 
