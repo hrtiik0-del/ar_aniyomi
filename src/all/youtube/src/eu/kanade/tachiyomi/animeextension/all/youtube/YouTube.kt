@@ -91,12 +91,18 @@ class YouTube : Source() {
         val output = mutableListOf<Video>()
         for (format in (obj.optJSONArray("formatStreams") ?: JSONArray()).items()) {
             val url = format.str("url")
-            if (url.isNotBlank()) output += Video(url, "YouTube $"+"{format.str("qualityLabel", "quality")}", url)
+            if (url.isNotBlank()) {
+                val quality = format.str("qualityLabel", "quality")
+                output += Video(videoUrl = url, videoTitle = "YouTube $quality", resolution = quality.filter { it.isDigit() }.toIntOrNull())
+            }
         }
         for (format in (obj.optJSONArray("adaptiveFormats") ?: JSONArray()).items()) {
             if (!format.str("type").startsWith("video/")) continue
             val url = format.str("url")
-            if (url.isNotBlank()) output += Video(url, "YouTube $"+"{format.str("qualityLabel", "quality")}", url)
+            if (url.isNotBlank()) {
+                val quality = format.str("qualityLabel", "quality")
+                output += Video(videoUrl = url, videoTitle = "YouTube $quality", resolution = quality.filter { it.isDigit() }.toIntOrNull())
+            }
         }
         return output.distinctBy { it.url }
     }
