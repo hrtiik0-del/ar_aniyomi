@@ -12,6 +12,8 @@ import extensions.utils.get
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Headers
@@ -195,52 +197,47 @@ class AnimeNest : Source() {
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val episodeReferer = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: baseUrl
+        val streamRegex = Regex("""https?://[^\s"'<>\\]+?(?:\.(?:m3u8|mp4)\b|\bmaster\.txt\b)[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
         val found = linkedMapOf<String, String>()
         val visited = mutableSetOf<String>()
-        val mediaPattern = Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
 
         suspend fun collect(url: String, referer: String, depth: Int) {
-            if (depth > 4 || !visited.add(url)) return
-
-            if (url.contains(".m3u8", true) || url.contains(".mp4", true)) {
-                found.putIfAbsent(url, referer)
+            val link = url.trim().let { if (it.startsWith("//")) "https:$it" else it }
+            if (link.isBlank() || depth > 4 || !visited.add(link)) return
+            if (streamRegex.containsMatchIn(link)) {
+                found.putIfAbsent(link, referer)
                 return
             }
 
-            val doc = page(url, referer) ?: return
-
-            doc.select("video[src],video source[src],source[src]").forEach { element ->
-                val mediaUrl = element.attr("abs:src")
-                if (mediaUrl.startsWith("http") &&
-                    (mediaUrl.contains(".m3u8", true) || mediaUrl.contains(".mp4", true))) {
-                    found.putIfAbsent(mediaUrl, url)
-                }
+            val host = runCatching { link.toHttpUrl().host.lowercase() }.getOrDefault("")
+            if (host.contains("share4max") || host.contains("megamax")) {
+                val mirrors = inertiaMirrorLinks(link, referer)
+                for (mirror in mirrors) collect(mirror, link, depth + 1)
+                if (mirrors.isNotEmpty()) return
             }
 
-            doc.select("iframe[src], video[src]").forEach { element ->
-                val childUrl = element.attr("abs:src")
-                if (childUrl.startsWith("http")) {
-                    if (childUrl.contains(".m3u8", true) || childUrl.contains(".mp4", true)) {
-                        found.putIfAbsent(childUrl, url)
-                    } else if (element.tagName() == "iframe") {
-                        collect(childUrl, url, depth + 1)
-                    }
-                }
+            val response = playerBody(link, referer) ?: return
+            val html = response.first
+            val finalUrl = response.second
+            val unpacked = unpackPackedJs(html).orEmpty()
+            val content = (html + "\n" + unpacked).replace("\\/", "/").replace("\\u0026", "&")
+
+            streamRegex.findAll(content).forEach { match ->
+                val media = match.value.replace("&amp;", "&").trimEnd(')', ';', ',')
+                found.putIfAbsent(media, finalUrl)
             }
 
-            mediaPattern.findAll(doc.html()).forEach { match ->
-                val mediaUrl = match.value.replace("&amp;", "&")
-                found.putIfAbsent(mediaUrl, url)
+            val doc = Jsoup.parse(html, finalUrl)
+            doc.select("video[src], video source[src], source[src]").forEach { el ->
+                val media = el.attr("abs:src").ifBlank { el.attr("src") }
+                if (streamRegex.containsMatchIn(media)) found.putIfAbsent(media, finalUrl)
             }
 
-            // Some players store their source URL in data attributes or JavaScript strings.
-            doc.select("[src], [data-src], [data-url], [data-video], [data-file]").forEach { element ->
-                listOf("src", "data-src", "data-url", "data-video", "data-file").forEach { key ->
-                    val raw = element.attr(key).trim().replace("&amp;", "&")
-                    if (raw.startsWith("http") &&
-                        (raw.contains(".m3u8", true) || raw.contains(".mp4", true))) {
-                        found.putIfAbsent(raw, url)
-                    }
+            doc.select("iframe[src], iframe[data-src]").forEach { el ->
+                val child = el.attr("abs:src").ifBlank { el.attr("abs:data-src") }
+                if (child.startsWith("http") && !child.contains("google") &&
+                    !child.contains("doubleclick") && !child.contains("googlesyndication")) {
+                    collect(child, finalUrl, depth + 1)
                 }
             }
         }
@@ -256,5 +253,123 @@ class AnimeNest : Source() {
                 headers = requestHeaders.newBuilder().set("Referer", referer).build(),
             )
         }.distinctBy { it.videoUrl }
+    }
+
+    private suspend fun inertiaMirrorLinks(url: String, referer: String): List<String> {
+        val first = playerBody(url, referer) ?: return emptyList()
+        val script = Jsoup.parse(first.first, first.second).selectFirst("script[data-page=app]")
+            ?.let { it.data().ifBlank { it.html() } }
+            ?.takeIf { it.isNotBlank() } ?: return emptyList()
+
+        val version = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(script)
+                .jsonObject["version"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull() ?: return emptyList()
+
+        val partial = playerBody(
+            url,
+            referer,
+            mapOf(
+                "X-Inertia" to "true",
+                "X-Inertia-Partial-Component" to "files/mirror/video",
+                "X-Inertia-Partial-Data" to "streams",
+                "X-Inertia-Version" to version,
+                "X-Requested-With" to "XMLHttpRequest",
+                "Accept" to "application/json, text/plain, */*",
+            ),
+        ) ?: return emptyList()
+
+        return runCatching {
+            val data = kotlinx.serialization.json.Json.parseToJsonElement(partial.first)
+                .jsonObject["props"]?.jsonObject
+                ?.get("streams")?.jsonObject?.get("data")?.jsonArray
+                ?: return@runCatching emptyList()
+            data.flatMap { quality ->
+                quality.jsonObject["mirrors"]?.jsonArray?.mapNotNull { mirror ->
+                    mirror.jsonObject["link"]?.jsonPrimitive?.contentOrNull?.let {
+                        when {
+                            it.startsWith("//") -> "https:$it"
+                            it.startsWith("http://") || it.startsWith("https://") -> it
+                            else -> null
+                        }
+                    }
+                } ?: emptyList()
+            }.distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun playerBody(
+        url: String,
+        referer: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Pair<String, String>? = try {
+        val headers = requestHeaders.newBuilder().set("Referer", referer).apply {
+            extraHeaders.forEach { (key, value) -> set(key, value) }
+        }.build()
+        val response = client.get(url.toHttpUrl(), headers, ensureSuccess = false)
+        if (response.isSuccessful) {
+            response.body.string() to response.request.url.toString()
+        } else {
+            response.close()
+            null
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun unpackPackedJs(html: String): String? {
+        val match = PACKED_JS.find(html) ?: return null
+        val payload = unescapeJs(match.groupValues[1])
+        val radix = match.groupValues[2].toIntOrNull() ?: return null
+        val count = match.groupValues[3].toIntOrNull() ?: return null
+        val words = match.groupValues[4].split('|')
+        var result = payload
+        for (index in count - 1 downTo 0) {
+            val word = words.getOrNull(index)?.takeIf { it.isNotEmpty() } ?: continue
+            val encoded = encodeBase(index, radix)
+            result = result.replace(Regex("\\b\${Regex.escape(encoded)}\\b")) { word }
+        }
+        return result
+    }
+
+    private fun unescapeJs(value: String): String = buildString {
+        var i = 0
+        while (i < value.length) {
+            if (value[i] == '\\' && i + 1 < value.length) {
+                append(when (value[i + 1]) {
+                    'n' -> '\n'
+                    'r' -> '\r'
+                    't' -> '\t'
+                    'b' -> '\b'
+                    'f' -> '\u000C'
+                    else -> value[i + 1]
+                })
+                i += 2
+            } else {
+                append(value[i])
+                i++
+            }
+        }
+    }
+
+    private fun encodeBase(value: Int, radix: Int): String {
+        if (value == 0) return "0"
+        var rest = value
+        val out = StringBuilder()
+        while (rest > 0) {
+            out.insert(0, BASE62[rest % radix])
+            rest /= radix
+        }
+        return out.toString()
+    }
+
+    private companion object {
+        private const val BASE62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        private val PACKED_JS = Regex(
+            """eval\(function\(p,a,c,k,e,[a-z]\)\{.*?\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)""",
+            RegexOption.DOT_MATCHES_ALL,
+        )
     }
 }
