@@ -50,45 +50,54 @@ class AnimeNest : Source() {
     }
 
     private fun Element.toAnime(): SAnime? {
-        val a = selectFirst("a[href*=/anime/]:not([href*=episode])") ?: return null
-        val href = a.attr("abs:href")
-        val title = (selectFirst("h2,h3,.title")?.text() ?: a.text()).trim()
-        if (href.isBlank() || title.isBlank()) return null
+        val href = attr("abs:href").ifBlank { return null }
+        val path = href.substringAfter(baseUrl, href).substringBefore("?").trimEnd('/')
+        if (!path.startsWith("/anime/") || path.contains("/episode/")) return null
         val img = selectFirst("img")
+        val title = attr("title").trim()
+            .ifBlank { selectFirst("h2,h3,.title,.anime-title")?.text()?.trim().orEmpty() }
+            .ifBlank { img?.attr("alt")?.trim().orEmpty() }
+            .ifBlank { text().trim() }
+            .replace(Regex("""\s+"""), " ")
+        if (title.isBlank()) return null
+        val image = img?.let {
+            it.attr("abs:data-src").ifBlank { it.attr("abs:data-lazy-src") }
+                .ifBlank { it.attr("abs:src") }
+        }?.takeIf { it.startsWith("http") }
         return SAnime.create().apply {
             url = href
             this.title = title
-            thumbnail_url = img?.run {
-                attr("abs:src").ifBlank { attr("abs:data-src") }.ifBlank { attr("abs:data-lazy-src") }
-            }?.takeIf { it.isNotBlank() }
+            thumbnail_url = image
         }
     }
 
+    private fun Document.animeCards(): List<SAnime> =
+        select("a[href*='/anime/']").mapNotNull { it.toAnime() }.distinctBy { it.url }
+
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val doc = page(if (page == 1) "$baseUrl/anime" else "$baseUrl/anime?page=$page")
+        val doc = page("$baseUrl/anime?page=$page")
             ?: return AnimesPage(emptyList(), false)
-        val items = doc.select("a[href*=/anime/]").mapNotNull { a ->
-            val card = a.parent()?.parent() ?: a
-            card.toAnime()
-        }.distinctBy { it.url }
-        return AnimesPage(items, doc.selectFirst("a[rel=next],a.next") != null)
+        val items = doc.animeCards()
+        val hasNext = doc.select("a[href]").any {
+            it.text().contains("التالي") || it.attr("rel").contains("next", true)
+        }
+        return AnimesPage(items, hasNext && items.isNotEmpty())
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val doc = page(if (page == 1) "$baseUrl/latest" else "$baseUrl/latest?page=$page")
+        val doc = page("$baseUrl/latest?page=$page")
             ?: return AnimesPage(emptyList(), false)
-        val items = doc.select("a[href*=/anime/]").mapNotNull { a ->
-            (a.parent()?.parent() ?: a).toAnime()
-        }.distinctBy { it.url }
-        return AnimesPage(items, doc.selectFirst("a[rel=next],a.next") != null)
+        val items = doc.animeCards()
+        val hasNext = doc.select("a[href]").any {
+            it.text().contains("التالي") || it.attr("rel").contains("next", true)
+        }
+        return AnimesPage(items, hasNext && items.isNotEmpty())
     }
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
         val doc = page("$baseUrl/?s=$q&page=$page") ?: return AnimesPage(emptyList(), false)
-        val items = doc.select("a[href*=/anime/]").mapNotNull { a ->
-            (a.parent()?.parent() ?: a).toAnime()
-        }.distinctBy { it.url }
+        val items = doc.animeCards()
         return AnimesPage(items, doc.selectFirst("a[rel=next],a.next") != null)
     }
 
@@ -120,22 +129,41 @@ class AnimeNest : Source() {
                 name = label
                 episode_number = number
             }
-        }.distinctBy { it.url }.reversed()
+        }.distinctBy { it.url }.sortedBy { it.episode_number }
     }
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val doc = page(episode.url) ?: return emptyList()
-        val candidates = doc.select("a[href],iframe[src], [data-src]")
-            .mapNotNull { el ->
-                val href = when (el.tagName()) {
-                    "iframe" -> el.attr("abs:src")
-                    else -> el.attr("abs:href").ifBlank { el.attr("abs:data-src") }
+        val candidates = linkedMapOf<String, String>()
+        val urlPattern = Regex("""https?://[^\s"'<>]+""")
+        for (el in doc.select("a[href],iframe[src],[data-src],[data-link],[data-url],[data-embed],[onclick]")) {
+            val label = el.text().trim().ifBlank { el.attr("title") }
+                .ifBlank { el.attr("data-server") }.ifBlank { "مشغل" }
+            val values = mutableListOf<String>()
+            listOf("href", "src", "data-src", "data-link", "data-url", "data-embed", "onclick").forEach { key ->
+                val value = el.attr(key).trim()
+                if (value.isNotEmpty()) {
+                    values += value
+                    urlPattern.findAll(value).forEach { values += it.value }
                 }
-                val label = el.text().trim().ifBlank { el.attr("title") }.ifBlank { "مشغل" }
-                if (href.startsWith("http") && !href.contains("animenest.co") &&
-                    !href.contains("mega.nz") && !href.contains("facebook.com")) href to label else null
             }
-            .distinctBy { it.first }
+            for (raw in values) {
+                val resolved = runCatching {
+                    when {
+                        raw.startsWith("//") -> "https:$raw"
+                        raw.startsWith("http") -> raw
+                        else -> baseUrl.toHttpUrl().resolve(raw)?.toString().orEmpty()
+                    }
+                }.getOrDefault("")
+                if (!resolved.startsWith("http")) continue
+                val host = resolved.toHttpUrl().host
+                if (host.endsWith("animenest.co") || host.contains("mega.nz") ||
+                    host.contains("facebook.com") || host.contains("twitter.com") ||
+                    host.contains("instagram.com")) continue
+                if (resolved.contains("/episode/") || resolved.contains("/anime/")) continue
+                candidates.putIfAbsent(resolved, label)
+            }
+        }
         return candidates.map { (url, label) ->
             Hoster(
                 hosterUrl = url,
