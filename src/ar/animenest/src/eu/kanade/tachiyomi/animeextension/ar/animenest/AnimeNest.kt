@@ -175,7 +175,7 @@ class AnimeNest : Source() {
         val episodeReferer = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: baseUrl
         val found = linkedMapOf<String, String>()
         val visited = mutableSetOf<String>()
-        val mediaPattern = Regex("""https?://[^\\s"'<>\\\\]+?\\.(?:m3u8|mp4)(?:\\?[^\\s"'<>\\\\]*)?""", RegexOption.IGNORE_CASE)
+        val mediaPattern = Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
 
         suspend fun collect(url: String, referer: String, depth: Int) {
             if (depth > 4 || !visited.add(url)) return
