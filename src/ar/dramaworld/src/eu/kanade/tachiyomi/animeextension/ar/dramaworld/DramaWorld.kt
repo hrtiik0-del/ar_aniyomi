@@ -1,0 +1,191 @@
+package eu.kanade.tachiyomi.animeextension.ar.dramaworld
+
+import androidx.preference.PreferenceScreen
+import android.util.Base64
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
+import eu.kanade.tachiyomi.animesource.model.Video
+import extensions.utils.Source
+import extensions.utils.get
+import extensions.utils.parseAs
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.net.URLEncoder
+
+class DramaWorld : Source() {
+    override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
+    override val name = "DramaWorld"
+    override val lang = "ar"
+    override val baseUrl = "https://dwapp.arabypros.com"
+    override val supportsLatest = false
+
+    private val key = "4F5A9C3D9A86FA54EACEDDD635185"
+    private val uuid = "d506abfd-9fe2-4b71-b979-feff21bcad13"
+    private val apiRoot = "$baseUrl/api"
+    private val requestHeaders = Headers.Builder()
+        .add("User-Agent", "okhttp/4.12.0")
+        .add("Accept", "application/json, text/plain, */*")
+        .build()
+
+    private fun api(path: String) = "$apiRoot/$path/$key/$uuid/"
+    private fun enc(value: String) = URLEncoder.encode(value.trim(), "UTF-8").replace("+", "%20")
+
+    private suspend fun getText(url: String): String? = try {
+        client.get(url.toHttpUrl(), requestHeaders).use { it.body.string() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private suspend fun getObject(url: String): JsonObject? = try {
+        getText(url)?.let { kotlinx.serialization.json.Json.parseToJsonElement(it).jsonObject }
+    } catch (_: Throwable) { null }
+
+    private suspend fun getArray(url: String): JsonArray? = try {
+        getText(url)?.let { kotlinx.serialization.json.Json.parseToJsonElement(it).jsonArray }
+    } catch (_: Throwable) { null }
+
+    private fun JsonObject.str(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+    private fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
+    private fun JsonArray.objects(): List<JsonObject> = mapNotNull { it as? JsonObject }
+
+    private fun decodeSources(raw: String): JsonArray? = try {
+        val text = raw.trim()
+        val decoded = if (text.startsWith("[")) text else {
+            val start = text.indexOf("W3s")
+            if (start < 0) return null
+            String(Base64.decode(text.substring(start), Base64.DEFAULT), Charsets.UTF_8)
+        }
+        kotlinx.serialization.json.Json.parseToJsonElement(decoded).jsonArray
+    } catch (_: Throwable) { null }
+
+    private fun toAnime(item: JsonObject): SAnime? {
+        val id = strId(item) ?: return null
+        val title = item.str("title")?.trim().orEmpty()
+        if (title.isBlank()) return null
+        val isSeries = item.str("type").orEmpty().let {
+            it.equals("serie", true) || it.equals("series", true) || it.equals("tv", true)
+        }
+        return SAnime.create().apply {
+            url = if (isSeries) "$baseUrl/detail/serie/$id" else "$baseUrl/detail/movie/$id"
+            this.title = title
+            thumbnail_url = item.str("image") ?: item.str("cover")
+        }
+    }
+
+    private fun strId(item: JsonObject): String? = item.str("id")?.takeIf { it.isNotBlank() && it != "0" }
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        if (page > 1) return AnimesPage(emptyList(), false)
+        val root = getObject(api("first")) ?: return AnimesPage(emptyList(), false)
+        val results = mutableListOf<SAnime>()
+        root.arr("slides")?.objects()?.forEach { slide ->
+            slide.obj("poster")?.let { toAnime(it)?.let(results::add) }
+        }
+        root.arr("genres")?.objects()?.forEach { genre ->
+            genre.arr("posters")?.objects()?.forEach { toAnime(it)?.let(results::add) }
+        }
+        return AnimesPage(results.distinctBy { it.url }, false)
+    }
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        if (page > 1) return AnimesPage(emptyList(), false)
+        val root = getObject(api("search/${enc(query)}/0"))
+            ?: return AnimesPage(emptyList(), false)
+        val results = root.arr("posters")?.objects()?.mapNotNull(::toAnime).orEmpty()
+        return AnimesPage(results, false)
+    }
+
+    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+        val id = anime.url.substringAfterLast("/")
+        val root = getObject(api("movie/by/$id")) ?: return anime
+        return anime.apply {
+            title = root.str("title") ?: title
+            description = root.str("description")
+            thumbnail_url = root.str("image") ?: root.str("cover") ?: thumbnail_url
+            genre = root.str("classification")
+            status = SAnime.UNKNOWN
+        }
+    }
+
+    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+        val id = anime.url.substringAfterLast("/")
+        if (anime.url.contains("/movie/")) {
+            return listOf(SEpisode.create().apply {
+                url = "movie:$id"
+                name = anime.title
+                episode_number = 1f
+            })
+        }
+        val seasons = getArray(api("season/by/serie/$id"))?.objects().orEmpty()
+        val result = mutableListOf<SEpisode>()
+        seasons.forEachIndexed { seasonIndex, season ->
+            val seasonName = season.str("title").orEmpty()
+            val seasonNumber = Regex("\\d+").find(seasonName)?.value?.toIntOrNull() ?: seasonIndex + 1
+            season.arr("episodes")?.objects()?.forEachIndexed { episodeIndex, episode ->
+                val epId = strId(episode) ?: return@forEachIndexed
+                result += SEpisode.create().apply {
+                    url = "episode:$epId"
+                    name = episode.str("title") ?: "الحلقة ${episodeIndex + 1}"
+                    episode_number = (episodeIndex + 1).toFloat()
+                    if (seasonNumber > 1) name = "موسم $seasonNumber — $name"
+                }
+            }
+        }
+        return result
+    }
+
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+        val token = episode.url.substringBefore(":")
+        val id = episode.url.substringAfter(":")
+        val endpoint = when (token) {
+            "movie" -> api("movie/source/by/$id")
+            "episode" -> api("episode/source/by/$id")
+            else -> return emptyList()
+        }
+        val raw = getText(endpoint) ?: return emptyList()
+        val sources = decodeSources(raw)?.objects().orEmpty()
+        // Preserve the server names and source URLs supplied by DramaWorld's API.
+        return sources.mapNotNull { source ->
+            val url = source.str("url")?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                ?: return@mapNotNull null
+            val label = runCatching { url.toHttpUrl().host }.getOrNull()
+                ?: source.str("title") ?: "سيرفر"
+            Hoster(hosterUrl = url, hosterName = label)
+        }.distinctBy { it.hosterUrl }
+    }
+
+    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+        val url = hoster.hosterUrl
+        // Direct media URLs returned by the provider API are supported here.
+        // External embed pages are listed as servers but are not reverse-engineered.
+        if (!Regex("\\.(m3u8|mp4|webm|mpd)(\\?|#|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
+            return emptyList()
+        }
+        val headers = requestHeaders.newBuilder().set("Referer", "$baseUrl/").build()
+        return listOf(
+            Video(
+                videoUrl = url,
+                videoTitle = hoster.hosterName,
+                resolution = Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.toIntOrNull(),
+                headers = headers,
+            ),
+        )
+    }
+}
