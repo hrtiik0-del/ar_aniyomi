@@ -9,3 +9,7 @@ extension {
     versionCode = 1
     contentWarning = ContentWarning.SAFE
 }
+
+dependencies {
+    implementation("org.jsoup:jsoup:1.17.1")
+}
