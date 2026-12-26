@@ -238,21 +238,60 @@ class DramaWorld : Source() {
         if (body.isNullOrBlank()) return emptyList()
         val text = body.replace("\\/", "/").replace("&amp;", "&").trim()
         val found = linkedMapOf<String, Int?>()
+
+        fun add(urlValue: String?, qualityValue: String? = null) {
+            val url = urlValue?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: return
+            val quality = qualityValue?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
+            found[url] = quality
+        }
+
+        fun valueString(value: kotlinx.serialization.json.JsonElement?): String? =
+            (value as? JsonPrimitive)?.contentOrNull
+
+        fun addArray(content: JsonArray?, qualities: JsonArray? = null) {
+            content?.forEachIndexed { index, item ->
+                val itemObject = item as? JsonObject
+                val url = valueString(item) ?: itemObject?.let {
+                    valueString(it["file"]) ?: valueString(it["url"])
+                }
+                val quality = valueString(qualities?.getOrNull(index))
+                    ?: itemObject?.let { valueString(it["label"]) ?: valueString(it["quality"]) }
+                add(url, quality)
+            }
+        }
+
+        // Accept the JSON layouts supported by the original DramaWorld host extractor.
+        val json = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(text)
+        }.getOrNull()
+        when (json) {
+            is JsonObject -> {
+                addArray(json["availableQualities"] as? JsonArray)
+                addArray(
+                    json["filtered_content"] as? JsonArray,
+                    (json["Quality"] ?: json["qualities"]) as? JsonArray
+                )
+                addArray(json["sources"] as? JsonArray)
+                addArray(json["links"] as? JsonArray)
+                add(valueString(json["file"]) ?: valueString(json["url"]))
+            }
+            is JsonArray -> addArray(json)
+            else -> Unit
+        }
+
         val filePattern = Regex("""(?is)file\s*[:=]\s*["'](https?://[^"']+)["']""")
         filePattern.findAll(text).forEach { match ->
             val url = match.groupValues[1].trim()
             val tail = text.substring(match.range.last + 1).take(300)
             val quality = Regex("""(?i)label\s*[:=]\s*["']([^"']+)["']""")
                 .find(tail)?.groupValues?.getOrNull(1)
-            val height = quality?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
-            if (url.startsWith("http")) found[url] = height
+            add(url, quality)
         }
         val mediaPattern = Regex(
             """(?i)(https?://[^\s"'<>\\]+?\.(?:m3u8|mp4|webm|mkv|mpd)(?:\?[^\s"'<>]*)?)"""
         )
         mediaPattern.findAll(text).forEach { match ->
-            val url = match.groupValues[1].trimEnd(')', ']', '}', ',', ';')
-            if (url.startsWith("http")) found.putIfAbsent(url, null)
+            add(match.groupValues[1].trimEnd(')', ']', '}', ',', ';'))
         }
         return found.map { it.key to it.value }
     }
