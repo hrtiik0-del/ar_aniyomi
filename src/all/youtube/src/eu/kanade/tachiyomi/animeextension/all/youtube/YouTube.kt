@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import androidx.preference.PreferenceScreen
 import extensions.utils.Source
 import extensions.utils.get
 import okhttp3.Headers
@@ -19,7 +20,12 @@ class YouTube : Source() {
     override val lang = "all"
     override val baseUrl = "https://yewtu.be"
     override val supportsLatest = true
-    private val headers = Headers.headersOf("User-Agent", "Mozilla/5.0 (Android 15; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36", "Accept", "application/json")
+
+    override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
+
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+        .addHeader("User-Agent", "Mozilla/5.0 (Android 15; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+        .addHeader("Accept", "application/json")
 
     private suspend fun api(path: String): String? = try {
         val response = client.get((baseUrl.trimEnd('/') + path).toHttpUrl(), headers)
