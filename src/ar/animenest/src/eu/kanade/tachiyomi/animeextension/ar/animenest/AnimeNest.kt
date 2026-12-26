@@ -329,7 +329,7 @@ class AnimeNest : Source() {
         for (index in count - 1 downTo 0) {
             val word = words.getOrNull(index)?.takeIf { it.isNotEmpty() } ?: continue
             val encoded = encodeBase(index, radix)
-            result = result.replace(Regex("\\b\${Regex.escape(encoded)}\\b")) { word }
+            result = result.replace(Regex("\\b${Regex.escape(encoded)}\\b")) { word }
         }
         return result
     }
