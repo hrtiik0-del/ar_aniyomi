@@ -51,21 +51,22 @@ class AnimeNest : Source() {
 
     private fun Element.toAnime(): SAnime? {
         val href = attr("abs:href").ifBlank { return null }
-        val path = href.substringAfter(baseUrl, href).substringBefore("?").trimEnd('/')
-        if (!path.startsWith("/anime/") || path.contains("/episode/")) return null
-        val img = selectFirst("img")
-        val title = attr("title").trim()
-            .ifBlank { selectFirst("h2,h3,.title,.anime-title")?.text()?.trim().orEmpty() }
-            .ifBlank { img?.attr("alt")?.trim().orEmpty() }
-            .ifBlank { text().trim() }
+        if (!href.startsWith(baseUrl)) return null
+        val path = href.substringAfter(baseUrl).substringBefore("?").trimEnd('/')
+        // Only anime detail pages: /anime/<slug>; exclude genre/filter pages.
+        if (!path.matches(Regex("^/anime/[^/]+$"))) return null
+        val img = selectFirst("img") ?: return null
+        val image = img.attr("abs:data-src")
+            .ifBlank { img.attr("abs:data-lazy-src") }
+            .ifBlank { img.attr("abs:src") }
+            .takeIf { it.startsWith("http") } ?: return null
+        val title = selectFirst("h2,h3,.title,.anime-title")?.text()?.trim().orEmpty()
+            .ifBlank { img.attr("alt").trim() }
+            .ifBlank { attr("title").trim() }
             .replace(Regex("""\s+"""), " ")
         if (title.isBlank()) return null
-        val image = img?.let {
-            it.attr("abs:data-src").ifBlank { it.attr("abs:data-lazy-src") }
-                .ifBlank { it.attr("abs:src") }
-        }?.takeIf { it.startsWith("http") }
         return SAnime.create().apply {
-            url = href
+            url = href.substringBefore("#")
             this.title = title
             thumbnail_url = image
         }
