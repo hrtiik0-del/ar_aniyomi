@@ -107,12 +107,9 @@ class AnimeNest : Source() {
         val title = doc.selectFirst("h1")?.text()?.trim().orEmpty()
         val description = doc.selectFirst("meta[name=description]")?.attr("content")
             ?: doc.selectFirst("article p,.description,.synopsis")?.text()
-        val image = doc.selectFirst("meta[property=og:image]")?.attr("content")
-            ?: doc.selectFirst("article img")?.attr("abs:src")
         return anime.apply {
             if (title.isNotBlank()) this.title = title
             if (!description.isNullOrBlank()) this.description = description
-            if (!image.isNullOrBlank()) thumbnail_url = image
             genre = doc.select("a[href*=/genre/],a[href*=/tag/]").eachText().joinToString(", ")
             status = SAnime.UNKNOWN
         }
